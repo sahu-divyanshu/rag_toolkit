@@ -1,0 +1,10 @@
+google-genai>=1.0.0
+rank-bm25>=0.2.2
+numpy>=1.26
+tenacity>=8.2
+sentence-transformers>=3.0
+
+# sentence-transformers pulls in torch, which is a large download. If you
+# only want the fallback lexical reranker and don't need the real
+# cross-encoder, you can remove sentence-transformers and reranker.py will
+# automatically fall back (see rag_toolkit/retrieval/reranker.py).

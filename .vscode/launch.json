@@ -1,0 +1,45 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "RAG Toolkit - ask (Mock Mode)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "rag_toolkit.cli",
+      "args": ["ask", "What does error code 1099-MISC mean?", "--verbose"],
+      "cwd": "${workspaceFolder}",
+      "env": { "MOCK_MODE": "1" },
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "RAG Toolkit - ask (Real API, reads .env)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "rag_toolkit.cli",
+      "args": ["ask", "What does error code 1099-MISC mean?", "--verbose"],
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "RAG Toolkit - tool-demo (Mock Mode)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "rag_toolkit.cli",
+      "args": ["tool-demo", "--verbose"],
+      "cwd": "${workspaceFolder}",
+      "env": { "MOCK_MODE": "1" },
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "RAG Toolkit - eval (Mock Mode)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "rag_toolkit.cli",
+      "args": ["eval", "--verbose"],
+      "cwd": "${workspaceFolder}",
+      "env": { "MOCK_MODE": "1" },
+      "console": "integratedTerminal"
+    }
+  ]
+}
