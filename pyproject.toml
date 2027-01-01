@@ -1,0 +1,22 @@
+# Used only by the Vercel deployment (see app.py / vercel.json). It lists the
+# LIGHT runtime dependencies for the web demo.
+#
+# It deliberately omits sentence-transformers, which pulls in PyTorch and would
+# not fit a serverless bundle. rag_toolkit/retrieval/reranker.py already falls
+# back to a lexical-overlap reranker when that package is missing, and the UI
+# says so. For the real cross-encoder locally, keep using requirements.txt.
+[project]
+name = "rag-toolkit-web"
+version = "0.1.0"
+description = "Web demo for rag_toolkit"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.110",
+  "google-genai>=1.0.0",
+  "rank-bm25>=0.2.2",
+  "numpy>=1.26",
+  "tenacity>=8.2",
+]
+
+[tool.uv]
+package = false

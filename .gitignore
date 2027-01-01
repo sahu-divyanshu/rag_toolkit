@@ -16,3 +16,5 @@ fact_checker.db
 # IDE specific files
 # .vscode/
 .idea/
+.vercel
+.env.local

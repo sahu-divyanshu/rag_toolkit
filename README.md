@@ -3,6 +3,38 @@
 Every technique from "Tool Use and RAG in Prod" (Lecture 2), wired into one
 project, using Gemini for every LLM call (generation and embeddings).
 
+**Live demo: https://rag-toolkit-xi.vercel.app**
+
+## Web app
+
+`app.py` and `public/` wrap the toolkit in a small FastAPI backend and a plain
+HTML/CSS/JS front end (no build step), deployed on Vercel:
+
+- **Ask** runs the full zero-hallucination pipeline and shows which of the
+  three safety gates (retrieval confidence, context, claim check) let the
+  answer through or blocked it.
+- **Retrieval lab** shows dense, BM25 and RRF-fused rankings side by side.
+- **Knowledge base** lists the 8 documents the system is allowed to use.
+
+```bash
+pip install fastapi "uvicorn[standard]"   # on top of requirements.txt
+uvicorn app:app --reload                  # then open http://localhost:8000
+```
+
+With no `GEMINI_API_KEY` the app starts in **demo mode** (the toolkit's own
+`MOCK_MODE`): keyword search and reranking are real, but embeddings and model
+text are scripted placeholders, and the UI says so. With a key it runs live.
+
+Deployment notes:
+
+- Vercel installs from `pyproject.toml`, which leaves out `sentence-transformers`
+  (PyTorch does not fit a serverless bundle). The deployed app therefore uses
+  the lexical-overlap reranker fallback described under "Honest limitations";
+  `requirements.txt` still installs the real cross-encoder locally.
+- In live mode the server limits each visitor to 10 requests per 10 minutes
+  and caps questions at 300 characters. Those counters live in each serverless
+  instance's memory, so they blunt casual abuse but are not a hard cap.
+
 ## Setup
 
 ```bash

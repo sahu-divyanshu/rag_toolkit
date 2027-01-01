@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAG Toolkit: answers grounded in documents, or a refusal</title>
+  <meta name="description" content="Interactive demo of a zero-hallucination RAG pipeline: hybrid BM25 + vector retrieval, reranking, and three safety gates that refuse instead of guessing.">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>RAG Toolkit</h1>
+      <span>Answers only from the documents, or a refusal</span>
+    </div>
+    <div class="topbar__right">
+      <span class="badge" id="mode-badge" data-mode="loading" role="status">
+        <span class="badge__dot" aria-hidden="true"></span>
+        <span id="mode-text">Connecting…</span>
+      </span>
+      <button class="btn btn--ghost" id="theme-toggle" type="button" aria-pressed="false">Dark mode</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <div id="banner"></div>
+
+    <div class="split">
+      <div class="split__main">
+        <section class="panel" aria-labelledby="tools-heading">
+          <h2 class="visually-hidden" id="tools-heading">Ask and search tools</h2>
+          <div class="tabs" role="tablist" aria-label="Tools">
+            <button class="tab" role="tab" id="tab-ask" aria-controls="view-ask" aria-selected="true" type="button">Ask</button>
+            <button class="tab" role="tab" id="tab-lab" aria-controls="view-lab" aria-selected="false" tabindex="-1" type="button">Retrieval lab</button>
+          </div>
+
+          <!-- ASK -->
+          <div role="tabpanel" id="view-ask" aria-labelledby="tab-ask" class="result">
+            <form id="ask-form" novalidate class="result">
+              <div class="field">
+                <label for="ask-question">Question</label>
+                <input class="input" id="ask-question" name="question" type="text" maxlength="300"
+                       autocomplete="off" placeholder="e.g. What does error code 1099-MISC mean?"
+                       aria-describedby="ask-hint">
+                <p class="field__hint" id="ask-hint">The answer may only use the 8 documents on the right. 3 to 300 characters.</p>
+              </div>
+              <div class="form-row">
+                <div class="field">
+                  <label for="ask-quarter">Quarter filter</label>
+                  <select class="select" id="ask-quarter"><option value="">Any quarter</option></select>
+                </div>
+                <div class="field">
+                  <label for="ask-tag">Tag filter</label>
+                  <select class="select" id="ask-tag"><option value="">Any tag</option></select>
+                </div>
+                <div class="actions">
+                  <button class="btn btn--primary" type="submit" id="ask-submit">Ask the documents</button>
+                </div>
+              </div>
+              <div>
+                <p class="field__hint" id="ask-examples-label">Try an example</p>
+                <div class="chips" id="ask-examples" role="group" aria-labelledby="ask-examples-label"></div>
+              </div>
+            </form>
+            <div id="ask-result" aria-live="polite" aria-busy="false"></div>
+          </div>
+
+          <!-- RETRIEVAL LAB -->
+          <div role="tabpanel" id="view-lab" aria-labelledby="tab-lab" class="result" hidden>
+            <p class="muted">See how the same query ranks under meaning-based search, keyword search, and the two fused together. No model writes anything here; this is retrieval only.</p>
+            <form id="lab-form" novalidate class="result">
+              <div class="field">
+                <label for="lab-query">Search query</label>
+                <input class="input" id="lab-query" name="query" type="text" maxlength="300"
+                       autocomplete="off" placeholder="e.g. error 1099-MISC" aria-describedby="lab-hint">
+                <p class="field__hint" id="lab-hint">2 to 300 characters.</p>
+              </div>
+              <div class="actions">
+                <button class="btn btn--primary" type="submit" id="lab-submit">Search</button>
+              </div>
+              <div>
+                <p class="field__hint" id="lab-examples-label">Try an example</p>
+                <div class="chips" id="lab-examples" role="group" aria-labelledby="lab-examples-label"></div>
+              </div>
+            </form>
+            <div id="lab-result" aria-live="polite" aria-busy="false"></div>
+          </div>
+        </section>
+      </div>
+
+      <aside class="split__side" aria-label="Knowledge base">
+        <section class="panel">
+          <div>
+            <h2 class="panel__title">Knowledge base</h2>
+            <p class="muted small" id="kb-sub">Everything the system is allowed to know.</p>
+          </div>
+          <div id="kb-region" aria-busy="true"></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <a href="https://github.com/sahu-divyanshu/rag_toolkit">Source code on GitHub</a>
+  </footer>
+</body>
+</html>
