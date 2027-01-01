@@ -2,7 +2,8 @@ import os
 
 # --- API ---
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-GEN_MODEL = os.environ.get("GEN_MODEL", "gemini-flash-latest")
+# gemini-flash-latest (the old default) returns HTTP 404 for some keys; gemini-2.5-flash is a stable model.
+GEN_MODEL = os.environ.get("GEN_MODEL", "gemini-2.5-flash")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "gemini-embedding-001")
 EMBED_DIM = int(os.environ.get("EMBED_DIM", "768"))  # gemini-embedding-001 supports truncation to this size
 

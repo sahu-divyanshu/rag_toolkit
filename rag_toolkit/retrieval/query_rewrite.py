@@ -4,6 +4,7 @@ Section 6: the query-document gap. Two techniques, both via Gemini.
 import json
 
 from ..embeddings import embed_document
+from ..json_utils import loads_lenient
 from ..llm_client import call_llm
 
 EXPANSION_SYSTEM = """You rewrite short user questions into alternate phrasings for search.
@@ -22,7 +23,7 @@ async def expand_query(question: str) -> list[str]:
     """Technique 1: ask the model for alternate phrasings of the same question."""
     raw = await call_llm(system=EXPANSION_SYSTEM, user=question, temperature=0.7, max_tokens=300)
     try:
-        phrasings = json.loads(raw)
+        phrasings = loads_lenient(raw)
         return [question] + [p for p in phrasings if isinstance(p, str)]
     except json.JSONDecodeError:
         return [question]

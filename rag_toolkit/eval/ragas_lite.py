@@ -6,6 +6,7 @@ exactly per the worked example in the notes.
 import json
 
 from ..fact_check import extract_claims, is_entailed
+from ..json_utils import loads_lenient
 from ..llm_client import call_llm
 
 RELEVANCE_SYSTEM = """You are a strict relevance judge. Given a question and a single
@@ -19,8 +20,8 @@ async def _judge_relevant(question: str, passage_text: str) -> bool:
         temperature=0.0, max_tokens=50,
     )
     try:
-        return bool(json.loads(raw).get("relevant", False))
-    except json.JSONDecodeError:
+        return bool(loads_lenient(raw).get("relevant", False))
+    except (json.JSONDecodeError, AttributeError):
         return False
 
 

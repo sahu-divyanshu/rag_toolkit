@@ -21,7 +21,6 @@ import os
 import re
 import time
 import uuid
-from collections import defaultdict, deque
 from typing import Literal, Optional
 
 # --- Mode + serverless settings. Must be decided BEFORE importing rag_toolkit,
@@ -32,10 +31,6 @@ if not LIVE:
 # The CLI default is 5 retries with backoff up to 30s. On a web request that
 # means a quota error hangs for minutes; fail fast instead.
 os.environ.setdefault("MAX_RETRIES", "2")
-# The toolkit's default model alias, gemini-flash-latest, returns 404 ("not found for API
-# version v1") for some keys. gemini-2.5-flash is a stable model that works. Override
-# with a GEN_MODEL environment variable.
-os.environ.setdefault("GEN_MODEL", "gemini-2.5-flash")
 
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
@@ -54,34 +49,22 @@ from rag_toolkit.retrieval.fusion import reciprocal_rank_fusion  # noqa: E402
 logger = logging.getLogger("rag_web")
 
 # ---------------------------------------------------------------------------
-# Limits. These protect the server-side Gemini key in live mode.
-#
-# HONEST CAVEAT: serverless instances do not share memory, so these counters
-# are per warm instance and reset on a cold start. They blunt casual abuse
-# (a refresh-happy visitor, a loop in a browser tab), not a determined
-# attacker. For a hard cap, add a Vercel Firewall rate-limit rule and keep
-# the Gemini key on a free-tier project with no billing attached.
+# Request-rate limits were removed on purpose: the Gemini key behind this demo is
+# free-tier, so it cannot be billed. When its quota runs out Google answers 429 and
+# the UI offers the visitor a way to use their own key instead. (Per-IP and global
+# budgets existed in commit 05f581e if they are ever needed again.)
 # ---------------------------------------------------------------------------
 MAX_QUESTION_CHARS = 300
-PER_IP_LIMIT = 10          # live-mode requests per IP ...
-PER_IP_WINDOW_S = 600      # ... per 10 minutes
-GLOBAL_LIMIT = 150         # live-mode requests per instance ...
-GLOBAL_WINDOW_S = 3600     # ... per hour
 REQUEST_TIMEOUT_S = 50     # vercel.json allows 60
-
-_ip_hits: dict[str, deque] = defaultdict(deque)
-_global_hits: deque = deque()
 
 # Per-visitor keys: once the shared key's free credits run out, a visitor can paste
 # their own Gemini key in the UI. It travels in the X-Gemini-Key header of each
 # request, lives only in a ContextVar for the duration of that request, and is used
 # to build a throwaway client. It is never cached, stored, logged or returned.
 # (The toolkit's get_client() returns one process-wide client built from the server
-# key, so it is swapped for a per-request lookup here; the toolkit files are untouched.)
-BYO_PER_IP_LIMIT = 60      # visitor-key requests per IP per window: caps compute, not Gemini spend
+# key, so it is swapped for a per-request lookup here.)
 _KEY_RE = re.compile(r"^[A-Za-z0-9._~\-]{20,200}$")
 _visitor_key: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("visitor_key", default=None)
-_byo_hits: dict[str, deque] = defaultdict(deque)
 _server_get_client = llm_client.get_client
 
 
@@ -106,20 +89,6 @@ app = FastAPI(title="RAG Toolkit", docs_url=None, redoc_url=None, openapi_url=No
 
 
 # --------------------------------------------------------------------------- helpers
-def _client_ip(request: Request) -> str:
-    # Vercel sets these itself, so a visitor cannot spoof them.
-    return (
-        request.headers.get("x-vercel-forwarded-for")
-        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if request.client else "unknown")
-    )
-
-
-def _prune(hits: deque, window: int, now: float) -> None:
-    while hits and now - hits[0] > window:
-        hits.popleft()
-
-
 def read_visitor_key(request: Request) -> Optional[str]:
     """Returns the visitor's own Gemini key from X-Gemini-Key, or None.
 
@@ -134,46 +103,6 @@ def read_visitor_key(request: Request) -> Optional[str]:
             "message": "That doesn't look like a Gemini API key. Copy the whole key from Google AI Studio.",
         })
     return key
-
-
-def check_budget(request: Request, byo: bool = False) -> None:
-    """Counts one request against a budget (live mode only).
-
-    Requests using the server's key share the per-IP and global budgets above. Requests
-    using the visitor's own key spend their own Gemini quota, so they skip those budgets
-    and only get a generous per-IP cap that protects this server's compute."""
-    if not LIVE:
-        return
-    now = time.monotonic()
-    if byo:
-        hits = _byo_hits[_client_ip(request)]
-        _prune(hits, PER_IP_WINDOW_S, now)
-        if len(hits) >= BYO_PER_IP_LIMIT:
-            raise HTTPException(429, detail={
-                "code": "rate_limited",
-                "message": "Too many requests from this network in a short time. Please wait a few minutes.",
-            }, headers={"Retry-After": "120"})
-        hits.append(now)
-        return
-    ip_hits = _ip_hits[_client_ip(request)]
-    _prune(ip_hits, PER_IP_WINDOW_S, now)
-    _prune(_global_hits, GLOBAL_WINDOW_S, now)
-
-    if len(ip_hits) >= PER_IP_LIMIT:
-        wait = int(PER_IP_WINDOW_S - (now - ip_hits[0])) + 1
-        raise HTTPException(429, detail={
-            "code": "rate_limited",
-            "message": f"You've used {PER_IP_LIMIT} live requests in the last {PER_IP_WINDOW_S // 60} minutes. "
-                       f"Try again in about {max(1, wait // 60)} min.",
-        }, headers={"Retry-After": str(wait)})
-    if len(_global_hits) >= GLOBAL_LIMIT:
-        raise HTTPException(429, detail={
-            "code": "busy",
-            "message": "The demo has hit its hourly budget. Please try again later.",
-        }, headers={"Retry-After": "600"})
-
-    ip_hits.append(now)
-    _global_hits.append(now)
 
 
 async def get_index() -> RagIndex:
@@ -229,7 +158,7 @@ async def _run(coro, key: Optional[str] = None):
                 raise HTTPException(429, detail={"code": "byo_quota", "error_id": error_id,
                                                  "message": "Your Gemini key has hit its rate limit or quota. Wait a minute, or use a different key."})
             raise HTTPException(429, detail={"code": "quota", "error_id": error_id,
-                                             "message": "This demo's free Gemini credits are used up for now."})
+                                             "message": "This demo's free Gemini quota is used up for now. Free keys also have a per-minute limit, so it may come back in a minute."})
         if code in (401, 403) or "api key" in text or "api_key" in text:
             if byo:
                 raise HTTPException(401, detail={"code": "byo_rejected", "error_id": error_id,
@@ -280,8 +209,6 @@ async def status():
         "chunks": len(ALL_CHUNKS),
         "max_question_chars": MAX_QUESTION_CHARS,
         "confidence_threshold": config.RETRIEVAL_CONFIDENCE_THRESHOLD,
-        "per_ip_limit": PER_IP_LIMIT if LIVE else None,
-        "per_ip_window_minutes": PER_IP_WINDOW_S // 60,
         "byo_key": LIVE,  # visitors can supply their own key once the shared credits run out
     }
 
@@ -308,7 +235,6 @@ async def ask_endpoint(body: AskIn, request: Request):
         filters["tags"] = [tag]
 
     key = read_visitor_key(request)
-    check_budget(request, byo=key is not None)
 
     async def work():
         index = await get_index()
@@ -324,7 +250,6 @@ async def ask_endpoint(body: AskIn, request: Request):
 @app.post("/api/search")
 async def search_endpoint(body: SearchIn, request: Request):
     key = read_visitor_key(request)
-    check_budget(request, byo=key is not None)
 
     async def work():
         index = await get_index()

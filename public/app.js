@@ -178,14 +178,14 @@
   }
 
   // When the shared free credits are gone, offer the visitor's own key instead of a dead end.
-  const SHARED_LIMIT_CODES = new Set(["quota", "busy", "rate_limited", "upstream_rejected"]);
+  const SHARED_LIMIT_CODES = new Set(["quota", "upstream_rejected"]);
   const OWN_KEY_PROBLEMS = new Set(["byo_quota", "byo_rejected", "invalid_key"]);
   function handleFailure(box, err, retry) {
     const ownKeyProblem = OWN_KEY_PROBLEMS.has(err.code);
     const offer = !!(status && status.byo_key) && ((!ownKey && SHARED_LIMIT_CODES.has(err.code)) || ownKeyProblem);
     if (offer && ownKeyProblem && err.code !== "byo_quota") setOwnKey(null); // a rejected key shouldn't be reused
     const prompt = () => openKeyDialog({
-      reason: ownKeyProblem ? err.message : "This demo's free Gemini credits are used up (or you've hit its hourly limit). Paste your own key to keep going.",
+      reason: ownKeyProblem ? err.message : "This demo's free Gemini quota is used up for now. Free keys also have a per-minute limit, so it may return within a minute. You can wait and retry, or paste your own key to keep going.",
       error: ownKeyProblem ? err.message : null,
       retry,
     });
@@ -238,6 +238,9 @@
           h("div", { class: "verdict__body" },
             h("p", { class: "verdict__label" }, "Declined to answer"),
             h("p", { class: "verdict__text" }, REASONS[r.refusal_reason] || "The system could not produce a grounded answer."),
+            r.refusal_reason === "low_retrieval_confidence" && status && /lexical/.test(status.reranker || "")
+              ? h("p", { class: "small muted" }, "Tip: this demo's reranker scores shared words, not meaning, so a paraphrase can be refused. Try wording the question with terms from the documents, or compare the rankings in the Retrieval lab.")
+              : null,
             r.failed_claim ? h("p", { class: "small" }, "Unsupported claim: “" + r.failed_claim + "”") : null,
             r.reasoning ? h("p", { class: "small muted" }, r.reasoning) : null))
       : h("div", { class: "verdict verdict--ok" },
@@ -305,7 +308,7 @@
 
   const ASK_EXAMPLES = [
     { question: "What does error code 1099-MISC mean?" },
-    { question: "I lost access to my login. How do I get back in?" },
+    { question: "How do I recover my account if I lost access?" },
     { question: "What was total revenue?", quarter: "Q1-2026" },
     { question: "Why has my consumer group's message processing rate dropped?" },
     { question: "What is the capital of France?", note: "off-topic, should be refused" },
@@ -466,10 +469,6 @@
         banner.replaceChildren(h("div", { class: "banner banner--warn", role: "note" },
           icon("warn"),
           h("p", {}, "Demo mode: no Gemini key is configured on this server. Keyword search (BM25) and the reranker are real, but embeddings and model text are scripted placeholders, so meaning-based results and answers here are not meaningful.")));
-      } else if (status.per_ip_limit) {
-        const hint = $("ask-hint");
-        hint.dataset.original = hint.textContent + " Live mode allows " + status.per_ip_limit + " requests per " + status.per_ip_window_minutes + " minutes per visitor, then you can use your own key.";
-        hint.textContent = hint.dataset.original;
       }
     } catch {
       badge.dataset.mode = "error";
