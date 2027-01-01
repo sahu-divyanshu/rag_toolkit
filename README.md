@@ -34,6 +34,13 @@ Deployment notes:
 - In live mode the server limits each visitor to 10 requests per 10 minutes
   and caps questions at 300 characters. Those counters live in each serverless
   instance's memory, so they blunt casual abuse but are not a hard cap.
+- When the shared free credits run out (or a visitor hits that limit) the UI
+  opens a popup where they can paste their **own** Gemini key and carry on. The
+  key travels in an `X-Gemini-Key` header, is used for that one call, and is
+  never stored or logged by the server. The browser keeps it only in that tab's
+  `sessionStorage` until the visitor presses "Forget my key".
+- The web app defaults to `gemini-2.5-flash` (set `GEN_MODEL` to override),
+  because the toolkit's `gemini-flash-latest` alias returned HTTP 404 for some keys.
 
 ## Setup
 

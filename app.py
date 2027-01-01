@@ -14,9 +14,11 @@ Two modes, chosen automatically at startup:
 Run locally:   uvicorn app:app --reload        (then open http://localhost:8000)
 """
 import asyncio
+import contextvars
 import importlib.util
 import logging
 import os
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -30,6 +32,10 @@ if not LIVE:
 # The CLI default is 5 retries with backoff up to 30s. On a web request that
 # means a quota error hangs for minutes; fail fast instead.
 os.environ.setdefault("MAX_RETRIES", "2")
+# The toolkit's default model alias, gemini-flash-latest, returns 404 ("not found for API
+# version v1") for some keys. gemini-2.5-flash is a stable model that works. Override
+# with a GEN_MODEL environment variable.
+os.environ.setdefault("GEN_MODEL", "gemini-2.5-flash")
 
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.exceptions import RequestValidationError  # noqa: E402
@@ -37,7 +43,9 @@ from fastapi.responses import JSONResponse  # noqa: E402
 from google.genai import errors as genai_errors  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
-from rag_toolkit import config  # noqa: E402
+from google import genai  # noqa: E402
+
+from rag_toolkit import config, embeddings, llm_client  # noqa: E402
 from rag_toolkit.pipeline import RagIndex, ask  # noqa: E402
 from rag_toolkit.retrieval.chunker import chunk_corpus  # noqa: E402
 from rag_toolkit.retrieval.corpus import DOCUMENTS  # noqa: E402
@@ -64,6 +72,29 @@ REQUEST_TIMEOUT_S = 50     # vercel.json allows 60
 _ip_hits: dict[str, deque] = defaultdict(deque)
 _global_hits: deque = deque()
 
+# Per-visitor keys: once the shared key's free credits run out, a visitor can paste
+# their own Gemini key in the UI. It travels in the X-Gemini-Key header of each
+# request, lives only in a ContextVar for the duration of that request, and is used
+# to build a throwaway client. It is never cached, stored, logged or returned.
+# (The toolkit's get_client() returns one process-wide client built from the server
+# key, so it is swapped for a per-request lookup here; the toolkit files are untouched.)
+BYO_PER_IP_LIMIT = 60      # visitor-key requests per IP per window: caps compute, not Gemini spend
+_KEY_RE = re.compile(r"^[A-Za-z0-9._~\-]{20,200}$")
+_visitor_key: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("visitor_key", default=None)
+_byo_hits: dict[str, deque] = defaultdict(deque)
+_server_get_client = llm_client.get_client
+
+
+def _get_client():
+    key = _visitor_key.get()
+    if key:
+        return genai.Client(api_key=key)  # fresh per request, deliberately not cached
+    return _server_get_client()
+
+
+llm_client.get_client = _get_client
+embeddings.get_client = _get_client  # embeddings.py imported the name directly
+
 ALL_CHUNKS = chunk_corpus(DOCUMENTS)
 QUARTERS = sorted({d["metadata"]["quarter"] for d in DOCUMENTS if "quarter" in d["metadata"]})
 TAGS = sorted({t for d in DOCUMENTS for t in d["metadata"].get("tags", [])})
@@ -89,11 +120,41 @@ def _prune(hits: deque, window: int, now: float) -> None:
         hits.popleft()
 
 
-def check_budget(request: Request) -> None:
-    """Counts one request against the per-IP and global budgets (live mode only)."""
+def read_visitor_key(request: Request) -> Optional[str]:
+    """Returns the visitor's own Gemini key from X-Gemini-Key, or None.
+
+    Only meaningful in live mode; demo mode never calls Gemini, so the header is ignored."""
+    raw = request.headers.get("x-gemini-key")
+    if raw is None or not LIVE:
+        return None
+    key = raw.strip()
+    if not _KEY_RE.match(key):
+        raise HTTPException(400, detail={
+            "code": "invalid_key",
+            "message": "That doesn't look like a Gemini API key. Copy the whole key from Google AI Studio.",
+        })
+    return key
+
+
+def check_budget(request: Request, byo: bool = False) -> None:
+    """Counts one request against a budget (live mode only).
+
+    Requests using the server's key share the per-IP and global budgets above. Requests
+    using the visitor's own key spend their own Gemini quota, so they skip those budgets
+    and only get a generous per-IP cap that protects this server's compute."""
     if not LIVE:
         return
     now = time.monotonic()
+    if byo:
+        hits = _byo_hits[_client_ip(request)]
+        _prune(hits, PER_IP_WINDOW_S, now)
+        if len(hits) >= BYO_PER_IP_LIMIT:
+            raise HTTPException(429, detail={
+                "code": "rate_limited",
+                "message": "Too many requests from this network in a short time. Please wait a few minutes.",
+            }, headers={"Retry-After": "120"})
+        hits.append(now)
+        return
     ip_hits = _ip_hits[_client_ip(request)]
     _prune(ip_hits, PER_IP_WINDOW_S, now)
     _prune(_global_hits, GLOBAL_WINDOW_S, now)
@@ -145,30 +206,54 @@ async def invalid_input(_request: Request, _exc: RequestValidationError):
     }}, status_code=422)
 
 
-async def _run(coro):
+async def _run(coro, key: Optional[str] = None):
     """Runs a pipeline call with a deadline and turns failures into clean JSON errors.
-    Never echoes upstream exception text (it could contain request details)."""
+
+    `key` is the visitor's own Gemini key, if any; it is exposed to the toolkit through a
+    ContextVar for exactly this call. Upstream exception text is never returned, and for
+    visitor-key calls it is never logged either (only the type and HTTP code are)."""
     error_id = uuid.uuid4().hex[:8]
+    byo = key is not None
+    token = _visitor_key.set(key)  # wait_for() below creates its task after this, so the task sees it
     try:
         return await asyncio.wait_for(coro, timeout=REQUEST_TIMEOUT_S)
     except asyncio.TimeoutError:
         raise HTTPException(504, detail={"code": "timeout", "error_id": error_id,
                                          "message": "The model took too long to answer. Please try again."})
     except genai_errors.ClientError as exc:
-        logger.error("[%s] gemini client error %s", error_id, getattr(exc, "code", "?"))
-        if exc.code == 429:
+        code = getattr(exc, "code", None)
+        logger.error("[%s] gemini client error %s (byo=%s)", error_id, code, byo)
+        text = str(exc).lower()
+        if code == 429:
+            if byo:
+                raise HTTPException(429, detail={"code": "byo_quota", "error_id": error_id,
+                                                 "message": "Your Gemini key has hit its rate limit or quota. Wait a minute, or use a different key."})
             raise HTTPException(429, detail={"code": "quota", "error_id": error_id,
-                                             "message": "The Gemini quota behind this demo is used up for now. Try again in a minute."})
-        raise HTTPException(503, detail={"code": "upstream_rejected", "error_id": error_id,
-                                         "message": "The server's Gemini key was rejected. This is a configuration problem on our side."})
+                                             "message": "This demo's free Gemini credits are used up for now."})
+        if code in (401, 403) or "api key" in text or "api_key" in text:
+            if byo:
+                raise HTTPException(401, detail={"code": "byo_rejected", "error_id": error_id,
+                                                 "message": "Google rejected that key. Check it was copied in full and that the Gemini API is enabled for it."})
+            raise HTTPException(503, detail={"code": "upstream_rejected", "error_id": error_id,
+                                             "message": "The demo's own Gemini key isn't working right now."})
+        if code == 404:
+            raise HTTPException(502, detail={"code": "model_unavailable", "error_id": error_id,
+                                             "message": "The Gemini model this demo uses isn't available for that key."})
+        raise HTTPException(502, detail={"code": "upstream_error", "error_id": error_id,
+                                         "message": "Gemini couldn't handle that request. Please try again."})
     except genai_errors.ServerError:
         logger.error("[%s] gemini server error", error_id)
         raise HTTPException(502, detail={"code": "upstream_down", "error_id": error_id,
                                          "message": "Gemini is having trouble right now. Please retry shortly."})
-    except Exception:  # noqa: BLE001
-        logger.exception("[%s] unexpected error", error_id)
+    except Exception as exc:  # noqa: BLE001
+        if byo:  # a traceback could quote request details; don't risk writing the visitor's key to a log
+            logger.error("[%s] unexpected %s (byo=True)", error_id, type(exc).__name__)
+        else:
+            logger.exception("[%s] unexpected error", error_id)
         raise HTTPException(500, detail={"code": "internal", "error_id": error_id,
                                          "message": "Something went wrong on our side."})
+    finally:
+        _visitor_key.reset(token)
 
 
 # --------------------------------------------------------------------------- models
@@ -197,6 +282,7 @@ async def status():
         "confidence_threshold": config.RETRIEVAL_CONFIDENCE_THRESHOLD,
         "per_ip_limit": PER_IP_LIMIT if LIVE else None,
         "per_ip_window_minutes": PER_IP_WINDOW_S // 60,
+        "byo_key": LIVE,  # visitors can supply their own key once the shared credits run out
     }
 
 
@@ -221,14 +307,15 @@ async def ask_endpoint(body: AskIn, request: Request):
     if tag:
         filters["tags"] = [tag]
 
-    check_budget(request)
+    key = read_visitor_key(request)
+    check_budget(request, byo=key is not None)
 
     async def work():
         index = await get_index()
         return await ask(body.question.strip(), index, filters=filters or None)
 
     started = time.perf_counter()
-    result = await _run(work())
+    result = await _run(work(), key)
     result["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
     result["filters"] = filters
     return result
@@ -236,7 +323,8 @@ async def ask_endpoint(body: AskIn, request: Request):
 
 @app.post("/api/search")
 async def search_endpoint(body: SearchIn, request: Request):
-    check_budget(request)
+    key = read_visitor_key(request)
+    check_budget(request, byo=key is not None)
 
     async def work():
         index = await get_index()
@@ -255,7 +343,7 @@ async def search_endpoint(body: SearchIn, request: Request):
         }
 
     started = time.perf_counter()
-    result = await _run(work())
+    result = await _run(work(), key)
     result["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
     return result
 

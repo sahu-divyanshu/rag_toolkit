@@ -246,3 +246,16 @@ mark { background: color-mix(in oklab, var(--secondary) 30%, transparent); color
 #ask-result, #lab-result { display: grid; gap: var(--s-4); }
 
 .field__hint + .chips { margin-top: var(--s-2); }
+
+/* ---------- "Use your own key" dialog (native <dialog>: focus trap, Esc, inert page) ---------- */
+:root { --shadow-lg: inset 0 1px 0 var(--highlight), 0 2px 6px var(--shadow-1), 0 20px 48px var(--shadow-2); }
+.dialog {
+  width: min(28rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto;
+  padding: 0; border: 0; border-radius: var(--radius);
+  background: var(--bg-light); color: var(--text); box-shadow: var(--shadow-lg);
+}
+.dialog::backdrop { background: oklch(0 0 0 / 0.55); }
+.dialog[open] { animation: dialog-in var(--medium) var(--ease); }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+.dialog__body { display: grid; gap: var(--s-4); padding: var(--s-6); }
+@media (max-width: 40rem) { .dialog__body { padding: var(--s-4); } }

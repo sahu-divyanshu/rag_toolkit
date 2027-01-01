@@ -45,6 +45,18 @@
     return svg;
   }
 
+  // ---------------------------------------------------------------- visitor's own key
+  // Kept in sessionStorage: survives a reload of this tab, gone when the tab closes.
+  // It is only ever sent to this site's own /api/ask and /api/search, in a header.
+  const KEY_STORE = "gemini_key";
+  let ownKey = null;
+  try { ownKey = sessionStorage.getItem(KEY_STORE) || null; } catch { /* storage blocked */ }
+  function setOwnKey(value) {
+    ownKey = value || null;
+    try { ownKey ? sessionStorage.setItem(KEY_STORE, ownKey) : sessionStorage.removeItem(KEY_STORE); } catch { /* ignore */ }
+    renderMode();
+  }
+
   // ---------------------------------------------------------------- API
   class ApiError extends Error {
     constructor(info, status) {
@@ -57,9 +69,9 @@
   async function api(path, body) {
     let res;
     try {
-      res = await fetch(path, body
-        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-        : undefined);
+      const headers = { "Content-Type": "application/json" };
+      if (ownKey && body) headers["X-Gemini-Key"] = ownKey; // POST calls only: the ones that use Gemini
+      res = await fetch(path, body ? { method: "POST", headers, body: JSON.stringify(body) } : undefined);
     } catch {
       throw new ApiError({ code: "network", message: "Couldn't reach the server. Check your connection and try again." }, 0);
     }
@@ -153,14 +165,32 @@
   function emptyState(title, text) {
     return h("div", { class: "state" }, icon("file", "verdict__icon"), h("h3", {}, title), h("p", {}, text));
   }
-  function errorState(err, retry) {
+  function errorState(err, retry, useOwnKey) {
     return h("div", { class: "verdict verdict--error", role: "alert" },
       icon("error", "verdict__icon"),
       h("div", { class: "verdict__body" },
         h("p", { class: "verdict__label" }, "That didn't work"),
         h("p", {}, err.message || "Something went wrong."),
         err.errorId ? h("p", { class: "small muted" }, "Error ID: ", h("span", { class: "mono" }, err.errorId)) : null,
-        retry ? h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: retry }, "Try again")) : null));
+        (retry || useOwnKey) ? h("div", { class: "actions" },
+          useOwnKey ? h("button", { class: "btn btn--primary", type: "button", onclick: useOwnKey }, "Use my own key") : null,
+          retry ? h("button", { class: "btn", type: "button", onclick: retry }, "Try again") : null) : null));
+  }
+
+  // When the shared free credits are gone, offer the visitor's own key instead of a dead end.
+  const SHARED_LIMIT_CODES = new Set(["quota", "busy", "rate_limited", "upstream_rejected"]);
+  const OWN_KEY_PROBLEMS = new Set(["byo_quota", "byo_rejected", "invalid_key"]);
+  function handleFailure(box, err, retry) {
+    const ownKeyProblem = OWN_KEY_PROBLEMS.has(err.code);
+    const offer = !!(status && status.byo_key) && ((!ownKey && SHARED_LIMIT_CODES.has(err.code)) || ownKeyProblem);
+    if (offer && ownKeyProblem && err.code !== "byo_quota") setOwnKey(null); // a rejected key shouldn't be reused
+    const prompt = () => openKeyDialog({
+      reason: ownKeyProblem ? err.message : "This demo's free Gemini credits are used up (or you've hit its hourly limit). Paste your own key to keep going.",
+      error: ownKeyProblem ? err.message : null,
+      retry,
+    });
+    box.replaceChildren(errorState(err, retry, offer ? prompt : null));
+    if (offer) prompt();
   }
 
   // Runs `work` with a loading state that keeps a previous result visible (faded)
@@ -268,7 +298,7 @@
       const result = await withLoading(box, $("ask-submit"), "Searching the documents and checking the answer…", () => api("/api/ask", body));
       renderAsk(result);
     } catch (err) {
-      box.replaceChildren(errorState(err, runAsk));
+      handleFailure(box, err, runAsk);
     }
   }
   askForm.addEventListener("submit", (e) => { e.preventDefault(); runAsk(); });
@@ -328,7 +358,7 @@
       const result = await withLoading(box, $("lab-submit"), "Ranking passages…", () => api("/api/search", { query }));
       renderLab(result);
     } catch (err) {
-      box.replaceChildren(errorState(err, runLab));
+      handleFailure(box, err, runLab);
     }
   }
   $("lab-form").addEventListener("submit", (e) => { e.preventDefault(); runLab(); });
@@ -378,20 +408,67 @@
     }
   }
 
+  // ---------------------------------------------------------------- own-key dialog
+  const keyDialog = $("key-dialog");
+  const keyInput = $("key-input");
+  let pendingRetry = null;
+  const KEY_SHAPE = /^[A-Za-z0-9._~-]{20,200}$/;
+
+  function openKeyDialog({ reason, error, retry }) {
+    pendingRetry = retry || null;
+    $("key-reason").textContent = reason;
+    keyInput.value = "";
+    fieldError(keyInput, "key-hint", error);
+    if (!keyDialog.open) keyDialog.showModal();
+    keyInput.focus();
+  }
+  $("key-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const value = keyInput.value.trim();
+    if (!KEY_SHAPE.test(value)) {
+      fieldError(keyInput, "key-hint", "That doesn't look like a Gemini API key. Paste the whole key.");
+      keyInput.focus();
+      return;
+    }
+    setOwnKey(value);
+    keyInput.value = "";
+    const retry = pendingRetry;
+    pendingRetry = null;
+    keyDialog.close();
+    if (retry) retry();
+  });
+  keyInput.addEventListener("input", () => fieldError(keyInput, "key-hint", null));
+  $("key-cancel").addEventListener("click", () => keyDialog.close());
+  // Never leave a pasted key sitting in the DOM after the dialog closes (Esc, Cancel or success).
+  keyDialog.addEventListener("close", () => { keyInput.value = ""; });
+  $("forget-key").addEventListener("click", () => setOwnKey(null));
+
   // ---------------------------------------------------------------- status + boot
+  function renderMode() {
+    const badge = $("mode-badge"), text = $("mode-text");
+    $("forget-key").hidden = !ownKey;
+    if (!status) return;
+    if (ownKey && status.byo_key) {
+      badge.dataset.mode = "live";
+      text.textContent = "Your key \u00B7 Gemini";
+    } else {
+      badge.dataset.mode = status.mode;
+      text.textContent = status.mode === "live" ? "Live \u00B7 Gemini" : "Demo mode";
+    }
+  }
+
   async function loadStatus() {
     const badge = $("mode-badge"), text = $("mode-text"), banner = $("banner");
     try {
       status = await api("/api/status");
-      badge.dataset.mode = status.mode;
-      text.textContent = status.mode === "live" ? "Live · Gemini" : "Demo mode";
+      renderMode();
       if (status.mode === "demo") {
         banner.replaceChildren(h("div", { class: "banner banner--warn", role: "note" },
           icon("warn"),
           h("p", {}, "Demo mode: no Gemini key is configured on this server. Keyword search (BM25) and the reranker are real, but embeddings and model text are scripted placeholders, so meaning-based results and answers here are not meaningful.")));
       } else if (status.per_ip_limit) {
         const hint = $("ask-hint");
-        hint.dataset.original = hint.textContent + " Live mode allows " + status.per_ip_limit + " requests per " + status.per_ip_window_minutes + " minutes per visitor.";
+        hint.dataset.original = hint.textContent + " Live mode allows " + status.per_ip_limit + " requests per " + status.per_ip_window_minutes + " minutes per visitor, then you can use your own key.";
         hint.textContent = hint.dataset.original;
       }
     } catch {

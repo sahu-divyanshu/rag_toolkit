@@ -9,6 +9,7 @@ the notes call this out explicitly ("fact checking system we discussed in
 1st session").
 """
 import json
+import re
 
 from .llm_client import call_llm
 
@@ -25,10 +26,23 @@ A claim is entailed only if the context directly supports it - do not use outsid
 knowledge, and do not give credit for claims that are merely plausible."""
 
 
+def _loads(raw: str):
+    """json.loads that tolerates a markdown code fence around the JSON.
+
+    Real Gemini models often reply with ```json ... ``` even when told to return
+    only JSON. Without this, is_entailed() could not parse a perfectly good
+    "entailed": true reply and wrongly refused grounded answers (the mock backend
+    never adds fences, so that only showed up against the real API)."""
+    text = raw.strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    return json.loads(text)
+
+
 async def extract_claims(answer_text: str) -> list[str]:
     raw = await call_llm(system=CLAIM_EXTRACTION_SYSTEM, user=answer_text, temperature=0.0, max_tokens=500)
     try:
-        claims = json.loads(raw)
+        claims = _loads(raw)
         return [c for c in claims if isinstance(c, str)]
     except json.JSONDecodeError:
         return [answer_text]  # degrade to treating the whole answer as one claim
@@ -39,7 +53,7 @@ async def is_entailed(claim: str, context_passages: list[str]) -> tuple[bool, st
     user = f"Context passages:\n{context}\n\nClaim: {claim}"
     raw = await call_llm(system=ENTAILMENT_SYSTEM, user=user, temperature=0.0, max_tokens=200)
     try:
-        data = json.loads(raw)
+        data = _loads(raw)
         return bool(data.get("entailed", False)), str(data.get("reasoning", ""))
     except json.JSONDecodeError:
         return False, "could not parse entailment response"

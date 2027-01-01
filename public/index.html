@@ -19,6 +19,7 @@
         <span class="badge__dot" aria-hidden="true"></span>
         <span id="mode-text">Connecting…</span>
       </span>
+      <button class="btn btn--ghost" id="forget-key" type="button" hidden>Forget my key</button>
       <button class="btn btn--ghost" id="theme-toggle" type="button" aria-pressed="false">Dark mode</button>
     </div>
   </header>
@@ -104,5 +105,32 @@
   <footer class="footer">
     <a href="https://github.com/sahu-divyanshu/rag_toolkit">Source code on GitHub</a>
   </footer>
+
+  <!-- Shown when the shared free credits run out, or when a pasted key is rejected. -->
+  <dialog id="key-dialog" class="dialog" aria-labelledby="key-title" aria-describedby="key-reason">
+    <form id="key-form" class="dialog__body" novalidate>
+      <h2 class="panel__title" id="key-title">Use your own Gemini key</h2>
+      <p id="key-reason"></p>
+      <p class="small muted">
+        It's free to get one:
+        <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>
+        (opens in a new tab).
+      </p>
+      <div class="field">
+        <label for="key-input">Gemini API key</label>
+        <input class="input mono" id="key-input" type="password" autocomplete="off" autocapitalize="off"
+               spellcheck="false" aria-describedby="key-hint" placeholder="Paste your key here">
+        <p class="field__hint" id="key-hint">Paste the whole key. It's hidden as you type.</p>
+      </div>
+      <p class="small muted">
+        Your key is sent over HTTPS with each request, is used only to call Google for you, and this site's code never
+        stores or logs it. It stays in this browser tab (gone when you close it) until you press "Forget my key".
+      </p>
+      <div class="actions">
+        <button class="btn btn--primary" type="submit">Use this key and retry</button>
+        <button class="btn" type="button" id="key-cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
